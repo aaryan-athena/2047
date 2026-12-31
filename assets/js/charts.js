@@ -34,20 +34,36 @@ VB.Charts = (function () {
   }
 
   /* ---- Tooltip ---------------------------------------------------------- */
-  let tip;
+  let tip, activeClear = null;
   function tooltip() {
-    if (!tip) { tip = document.createElement("div"); tip.className = "viz-tip"; tip.setAttribute("role", "status"); document.body.appendChild(tip); }
+    if (!tip) {
+      tip = document.createElement("div"); tip.className = "viz-tip"; tip.setAttribute("role", "status"); document.body.appendChild(tip);
+      // Touch screens never send "mouseleave", so dismiss on scroll, on a tap
+      // outside any chart, on resize and on page change.
+      window.addEventListener("scroll", hideTip, { passive: true, capture: true });
+      window.addEventListener("resize", hideTip);
+      window.addEventListener("hashchange", hideTip);
+      document.addEventListener("touchstart", (e) => { if (!e.target.closest || !e.target.closest(".chart-svg")) hideTip(); }, { passive: true });
+    }
     return tip;
   }
-  function showTip(html, x, y) {
-    const t = tooltip(); t.innerHTML = html; t.style.opacity = "1";
+  /** clear: optional callback that removes the chart's own hover marks. */
+  function showTip(html, x, y, clear) {
+    const t = tooltip();
+    if (activeClear && activeClear !== clear) activeClear();
+    activeClear = clear || null;
+    t.innerHTML = html; t.style.opacity = "1";
     const r = t.getBoundingClientRect();
     let left = x + 14, top = y - r.height - 12;
     if (left + r.width > window.innerWidth - 8) left = x - r.width - 14;
+    if (left < 8) left = 8;
     if (top < 8) top = y + 16;
     t.style.transform = `translate(${left}px, ${top}px)`;
   }
-  function hideTip() { if (tip) tip.style.opacity = "0"; }
+  function hideTip() {
+    if (tip) tip.style.opacity = "0";
+    if (activeClear) { const c = activeClear; activeClear = null; c(); }
+  }
 
   /* ---- Fan chart: history dots + projection bands + target --------------- */
   function fan(container, cfg) {
@@ -123,13 +139,14 @@ VB.Charts = (function () {
     const cross = el("line", { y1: m.t, y2: h - m.b, class: "crosshair", visibility: "hidden" }, svg);
     const dot = el("circle", { r: 5, class: "median-dot", visibility: "hidden" }, svg);
     const hit = el("rect", { x: m.l, y: m.t, width: w - m.l - m.r, height: h - m.t - m.b, fill: "transparent" }, svg);
+    const clearMarks = () => { cross.setAttribute("visibility", "hidden"); dot.setAttribute("visibility", "hidden"); };
     const move = (ev) => {
       const pt = svg.getBoundingClientRect();
-      const cx = ((ev.touches ? ev.touches[0].clientX : ev.clientX) - pt.left) * (w / pt.width);
+      const cx = (ev.clientX - pt.left) * (w / pt.width);
       const yr = Math.round(x0 + ((cx - m.l) / (w - m.l - m.r)) * (x1 - x0));
       const b = bands.find((d) => d.year === yr);
       const hp = (cfg.history || []).find((d) => d.year === yr);
-      if (!b && !hp) { cross.setAttribute("visibility", "hidden"); dot.setAttribute("visibility", "hidden"); hideTip(); return; }
+      if (!b && !hp) { hideTip(); clearMarks(); return; }
       cross.setAttribute("x1", X(yr)); cross.setAttribute("x2", X(yr)); cross.setAttribute("visibility", "visible");
       let html = `<div class="tip-h">${yr}</div>`;
       if (hp) html += `<div class="tip-row"><span class="sw sw-hist"></span>Recorded<b>${hp.label}</b></div>`;
@@ -139,11 +156,10 @@ VB.Charts = (function () {
                  <div class="tip-row"><span class="sw sw-band"></span>Likely range<b>${cfg.valueFmt(b.p10)} – ${cfg.valueFmt(b.p90)}</b></div>`;
       } else dot.setAttribute("visibility", "hidden");
       if (cfg.target) html += `<div class="tip-row muted">Target ${cfg.target.label}</div>`;
-      showTip(html, ev.touches ? ev.touches[0].clientX : ev.clientX, ev.touches ? ev.touches[0].clientY : ev.clientY);
+      showTip(html, ev.clientX, ev.clientY, clearMarks);
     };
     hit.addEventListener("mousemove", move);
-    hit.addEventListener("touchmove", move, { passive: true });
-    hit.addEventListener("mouseleave", () => { cross.setAttribute("visibility", "hidden"); dot.setAttribute("visibility", "hidden"); hideTip(); });
+    hit.addEventListener("mouseleave", hideTip);
     svg.setAttribute("aria-label", cfg.aria || "Projection chart");
   }
 
@@ -191,8 +207,8 @@ VB.Charts = (function () {
       const t = el("text", { x: x + bwi / 2, y: y - 6, class: "col-label", "text-anchor": "middle" }, svg); t.textContent = d.value.toFixed(1) + (cfg.unit || "");
       const xl = el("text", { x: x + bwi / 2, y: h - 10, class: "tick", "text-anchor": "middle" }, svg); xl.textContent = d.label;
       const hitR = el("rect", { x: m.l + i * bw, y: m.t, width: bw, height: h - m.t - m.b, fill: "transparent" }, svg);
-      hitR.addEventListener("mousemove", (ev) => { bar.classList.add("hover"); showTip(`<div class="tip-h">${d.label}</div><div class="tip-row">${cfg.tipLabel || "Value"}<b>${d.value.toFixed(2)}${cfg.unit || ""}</b></div>${d.note ? `<div class="tip-row muted">${d.note}</div>` : ""}`, ev.clientX, ev.clientY); });
-      hitR.addEventListener("mouseleave", () => { bar.classList.remove("hover"); hideTip(); });
+      hitR.addEventListener("mousemove", (ev) => { bar.classList.add("hover"); showTip(`<div class="tip-h">${d.label}</div><div class="tip-row">${cfg.tipLabel || "Value"}<b>${d.value.toFixed(2)}${cfg.unit || ""}</b></div>${d.note ? `<div class="tip-row muted">${d.note}</div>` : ""}`, ev.clientX, ev.clientY, () => bar.classList.remove("hover")); });
+      hitR.addEventListener("mouseleave", hideTip);
     });
     el("line", { x1: m.l, x2: w - m.r, y1: Y(0), y2: Y(0), class: "baseline" }, svg);
     (cfg.refs || []).forEach((ref) => {
